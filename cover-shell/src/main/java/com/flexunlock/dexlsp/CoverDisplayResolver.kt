@@ -119,7 +119,7 @@ internal object CoverDisplayResolver {
             val manager = serviceContext.getSystemService(DisplayManager::class.java)
                 ?: context.getSystemService(DisplayManager::class.java)
                 ?: error("DisplayManager unavailable")
-            val displays = manager.displays.mapNotNull(::candidateOf)
+            val displays = displaysOf(manager)
             displayManager = manager
             settingsContext = serviceContext
             manualIdentity = CoverDisplayConfig.readIdentity(serviceContext)
@@ -265,7 +265,7 @@ internal object CoverDisplayResolver {
     private fun refreshFromManager(reason: String) {
         val manager = displayManager ?: return
         runCatching {
-            manager.displays.mapNotNull(::candidateOf)
+           displaysOf(manager)
         }.onSuccess { displays ->
             refresh(reason, displays)
         }.onFailure { error ->
@@ -350,7 +350,53 @@ internal object CoverDisplayResolver {
         }
     }
 
-    private fun collectDisplaysFromGlobal(): List<DisplayCandidate> = runCatching {
+    private fun displaysOf(manager: DisplayManager): List<DisplayCandidate> {
+        val merged = LinkedHashMap<Int, DisplayCandidate>()
+        runCatching { manager.displays }.getOrNull()?.forEach { display ->
+            candidateOf(display)?.let { candidate -> merged[candidate.id] = candidate }
+        }
+        for (id in 0..3) {
+            if (merged.containsKey(id)) continue
+            candidateOf(runCatching { manager.getDisplay(id) }.getOrNull())
+                ?.let { candidate -> merged[candidate.id] = candidate }
+        }
+        if (merged.keys.none { it != 0 }) {
+            for (id in 1..3) {
+                candidateFromGlobalInfo(id)?.let { candidate -> merged[candidate.id] = candidate }
+            }
+        }
+        val result = merged.values.sortedBy { it.id }
+        log("display enumeration ids=${result.map { it.id }}")
+        return result
+    }
+
+    private fun candidateFromGlobalInfo(displayId: Int): DisplayCandidate? = runCatching {
+        val managerClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
+        val manager = managerClass.getMethod("getInstance").invoke(null) ?: return@runCatching null
+        val info = managerClass
+            .getMethod("getDisplayInfo", Int::class.javaPrimitiveType!!)
+            .invoke(manager, displayId) ?: return@runCatching null
+        DisplayCandidate(
+            id = fieldInt(info, "displayId"),
+            width = fieldInt(info, "logicalWidth"),
+            height = fieldInt(info, "logicalHeight"),
+            rotation = fieldInt(info, "rotation"),
+            uniqueId = fieldString(info, "uniqueId"),
+            name = fieldString(info, "name"),
+            flags = fieldInt(info, "flags"),
+            type = fieldInt(info, "type"),
+            displayGroupId = fieldInt(info, "displayGroupId")
+        )
+    }.getOrNull()
+
+    private fun fieldInt(instance: Any, name: String): Int = runCatching {
+        (instance.javaClass.getField(name).get(instance) as? Number)?.toInt()
+    }.getOrNull() ?: 0
+
+    private fun fieldString(instance: Any, name: String): String? = runCatching {
+        instance.javaClass.getField(name).get(instance) as? String
+    }.getOrNull()
+ private fun collectDisplaysFromGlobal(): List<DisplayCandidate> = runCatching {
         val managerClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
         val manager = managerClass.getMethod("getInstance").invoke(null)
             ?: return@runCatching emptyList()
