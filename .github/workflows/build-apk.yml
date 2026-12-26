@@ -1,0 +1,36 @@
+name: Build FlexUnlock APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "**" ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK 34
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+      - name: Memory and signing
+        run: |
+          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> gradle.properties
+          echo "kotlin.daemon.jvmargs=-Xmx3072m" >> gradle.properties
+          keytool -genkeypair -keystore release-signing.jks -storepass android -keypass android \
+            -alias flexunlock -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FlexUnlock"
+          printf 'storeFile=%s\nstorePassword=android\nkeyAlias=flexunlock\nkeyPassword=android\n' "$(pwd)/release-signing.jks" > keystore.properties
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build
+        run: gradle :cover-shell:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flexunlock-apk
+          path: cover-shell/build/outputs/apk/release/*.apk
